@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- The `.ff` format and its tree come from the SDK now, shared with the spreadsheet plugin. Files read and write exactly as before.
+- Header rows of a `.ff` file are made by the SDK too, so they match the spreadsheet's.
+
 ## 0.3.2
 
 - A line numbers setting: none, absolute or relative. The number is last in a line's list prefix, right-aligned, and a screen reader says it before the line.

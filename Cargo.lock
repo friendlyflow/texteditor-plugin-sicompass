@@ -689,7 +689,9 @@ dependencies = [
 
 [[package]]
 name = "sicompass-sdk"
-version = "0.9.18"
+version = "0.9.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "757225e424ca7983c7a36bfce767715a37e65e248284fe65f2151de382d2d4e8"
 dependencies = [
  "async-trait",
  "libc",
@@ -802,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "texteditor-plugin"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64",
  "libc",

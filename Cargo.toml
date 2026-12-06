@@ -3,7 +3,7 @@
 
 [package]
 name = "texteditor-plugin"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Text editor for sicompass: a file as a list of its lines, as a plugin"
@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The plugin kit (`plugin`) and the FFON model, from crates.io.
-sicompass-sdk = { version = "0.9.12", default-features = false, features = ["plugin"] }
+sicompass-sdk = { version = "0.9.19", default-features = false, features = ["plugin"] }
 # A delete's snapshot travels in an undo payload, which is FFON text.
 base64 = "0.22"
 
