@@ -999,7 +999,7 @@ impl TextEditorProvider {
                 &args,
             ))];
         }
-        with_headers(
+        ff::with_headers(
             doc.to_ffon(&self.ff_path),
             &localize::t("texteditor-ff-header"),
         )
@@ -1066,7 +1066,7 @@ impl TextEditorProvider {
         true
     }
 
-    /// Say why the tree refused a change (a node's limits).
+    /// Say why the tree refused a change.
     fn ff_refuse(&mut self, e: ff::FfError) -> bool {
         self.error = Some(ff_reason(e));
         false
@@ -1156,22 +1156,6 @@ impl TextEditorProvider {
     }
 }
 
-/// `elements`, and the children of every branch among them, each led by a
-/// childless `header` Obj. Childless, so the app fetches it every time it is
-/// opened and the hash it shows is never one from before the last edit.
-fn with_headers(elements: Vec<FfonElement>, header: &str) -> Vec<FfonElement> {
-    let mut out = Vec::with_capacity(elements.len() + 1);
-    out.push(FfonElement::new_obj(header));
-    out.extend(elements.into_iter().map(|elem| match elem {
-        FfonElement::Obj(mut obj) => {
-            obj.children = with_headers(std::mem::take(&mut obj.children), header);
-            FfonElement::Obj(obj)
-        }
-        leaf => leaf,
-    }));
-    out
-}
-
 /// Why a `.ff` file or change was refused, in the user's language.
 fn ff_reason(e: ff::FfError) -> String {
     localize::t(match e {
@@ -1180,8 +1164,7 @@ fn ff_reason(e: ff::FfError) -> String {
         ff::FfError::InvalidUtf8 => "texteditor-ff-reason-utf8",
         ff::FfError::TooDeep => "texteditor-ff-reason-too-deep",
         ff::FfError::NoSuchNode => "texteditor-ff-reason-no-node",
-        ff::FfError::TooManyChildren => "texteditor-error-ff-too-many",
-        ff::FfError::ContentTooLong => "texteditor-error-ff-too-long",
+        ff::FfError::TooLarge => "texteditor-ff-reason-too-large",
     })
 }
 
@@ -2875,15 +2858,48 @@ mod tests {
     }
 
     #[test]
-    fn ff_more_than_255_bytes_is_refused_and_said() {
+    fn ff_a_node_takes_more_than_255_bytes_and_255_children() {
         let tmp = make_tmp();
         let (mut p, file) = open_ff(&tmp, &ff_sample());
-        let before = std::fs::read(&file).unwrap();
-        assert!(!p.commit_edit("<input><src=0>a</input>", &"x".repeat(256)));
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-        let error = p.poll().error.expect("the header says why");
-        assert!(error.contains("255"), "{error}");
-        assert!(p.commit_edit("<input><src=0>a</input>", &"x".repeat(255)));
+        let long = "x".repeat(1000);
+        assert!(p.commit_edit("<input><src=0>a</input>", &long));
+        assert!(p.poll().error.is_none());
+        assert_eq!(top_contents(&read_ff(&file))[0], long);
+
+        let many = ff_branch("", (0..300).map(|i| ff_leaf(&i.to_string())).collect());
+        let (mut p, file) = open_ff(&tmp, &many);
+        assert!(p.commit_edit("<input><srcins=300></input>", "one more"));
+        let root = read_ff(&file);
+        assert_eq!(root.children.len(), 301);
+        assert_eq!(root.children[300].content, "one more");
+    }
+
+    #[test]
+    fn ff_an_old_format_one_file_opens_and_saves_as_format_two() {
+        // The first format: one byte for each length, no magic.
+        fn format_one(node: &ff::Node, out: &mut Vec<u8>) {
+            out.extend_from_slice(&node.hash);
+            out.push(node.children.len() as u8);
+            for child in &node.children {
+                format_one(child, out);
+            }
+            out.push(node.content.len() as u8);
+            out.extend_from_slice(node.content.as_bytes());
+        }
+        let tmp = make_tmp();
+        let file = tmp.path().join("notes.ff");
+        let mut old = Vec::new();
+        format_one(&ff_sample(), &mut old);
+        std::fs::write(&file, &old).unwrap();
+        let mut p = make_text_editor(&tmp);
+        p.push_path("notes.ff");
+        assert_eq!(p.fetch().len(), 4, "the header and three nodes");
+        assert!(p.poll().error.is_none());
+
+        assert!(p.commit_edit("<input><src=0>a</input>", "A"));
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes[..4], ff::MAGIC);
+        assert_eq!(top_contents(&read_ff(&file)), ["A", "b:", "e"]);
     }
 
     #[test]
@@ -2907,7 +2923,7 @@ mod tests {
         let tmp = make_tmp();
         let file = tmp.path().join("notes.ff");
         let mut bytes = ff::encode(&ff_sample()).unwrap();
-        bytes[0] ^= 1; // the root's hash
+        bytes[ff::MAGIC.len()] ^= 1; // the root's hash
         std::fs::write(&file, &bytes).unwrap();
         let mut p = make_text_editor(&tmp);
         p.push_path("notes.ff");

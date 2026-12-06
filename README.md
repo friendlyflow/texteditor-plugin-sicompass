@@ -24,12 +24,17 @@ Each node holds a SHA-256 hash of its children's hashes followed by the hash
 of its own text, so the file is a Merkle tree and its root hash changes
 whenever anything in it does. Every level opens with a header row, and
 Right on it shows the hash of the node whose children the level holds. At the
-top that is the root hash of the whole file. On disk a node is its hash (32 bytes), the
-number of its children (one byte), the children themselves, the length of its
-text (one byte) and the text in UTF-8. A file is one root node with empty
-text, so a node holds at most 255 children and 255 bytes of text. A file whose
-hashes do not match still opens, with a warning, and the next save writes
-them right.
+top that is the root hash of the whole file. On disk a file starts with four
+bytes, `FF`, a zero byte and a 2 (the format's version). Then come the nodes,
+each one its hash (32 bytes), the number of its children (4 bytes), the
+children themselves, the length of its text (4 bytes) and the text in UTF-8. A
+file is one root node with empty text. The format lives in the plugin SDK
+(`sicompass_sdk::ff`), so other programs read and write the same files.
+
+Files in the first format, which had one byte for each length and so at most
+255 children and 255 bytes of text in a node, still open. The next save writes
+them in the new one. A file whose hashes do not match still opens, with a
+warning, and the next save writes them right.
 
 The text editor asks for your whole disk, so it can open any file you point it
 at. The Store shows that before you install it, and installing it is your

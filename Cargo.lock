@@ -678,9 +678,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -689,9 +689,7 @@ dependencies = [
 
 [[package]]
 name = "sicompass-sdk"
-version = "0.9.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "669002bc5a11d8fcf095624f87baf961ab3648e5b8900229a97494495e7df13f"
+version = "0.9.18"
 dependencies = [
  "async-trait",
  "libc",
@@ -699,6 +697,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-normalization",
  "url",
  "windows-sys",
@@ -807,7 +806,6 @@ version = "0.3.2"
 dependencies = [
  "base64",
  "libc",
- "sha2",
  "sicompass-sdk",
  "tempfile",
 ]
