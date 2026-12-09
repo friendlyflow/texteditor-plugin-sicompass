@@ -3018,6 +3018,8 @@ mod tests {
 
     /// Names a filesystem can hold that would read as tags. A name cannot hold a
     /// `/`, so `<input>y</input>` itself cannot be one.
+    // Windows cannot hold any of them: `<` is reserved there and `\` is a separator.
+    #[cfg(not(windows))]
     const ODD_NAMES: [&str; 6] = [
         "<b>x.txt",
         "<style>li { color: red }",
@@ -3039,6 +3041,8 @@ mod tests {
         tags::extract_input(row).expect("every row has an input")
     }
 
+    // Only the tests of `ODD_NAMES` look a row up by name.
+    #[cfg(not(windows))]
     fn row_named(p: &mut TextEditorProvider, name: &str) -> String {
         let items = p.fetch();
         let row = items
@@ -3202,6 +3206,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // `ODD_NAMES` cannot be file names on Windows.
     fn a_name_that_looks_like_a_tag_is_shown_as_it_is() {
         for name in ODD_NAMES {
             let tmp = make_tmp();
@@ -3214,6 +3219,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // `ODD_NAMES` cannot be file names on Windows.
     fn a_rename_finds_the_real_file_and_gives_it_the_typed_name() {
         for name in ODD_NAMES {
             let tmp = make_tmp();
@@ -3237,6 +3243,7 @@ mod tests {
 
     /// An undo replays the two rows whole, both escaped.
     #[test]
+    #[cfg(not(windows))] // `ODD_NAMES` cannot be file names on Windows.
     fn an_undo_of_a_rename_reads_both_rows() {
         for name in ODD_NAMES {
             let tmp = make_tmp();
@@ -3262,6 +3269,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // Every name here holds a `<`, which Windows refuses in a file name.
     fn a_new_file_or_folder_takes_the_typed_name_as_it_is() {
         let tmp = make_tmp();
         let mut p = make_text_editor(&tmp);
@@ -3274,6 +3282,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // `ODD_NAMES` cannot be file names on Windows.
     fn a_delete_finds_the_real_file_from_its_row_and_from_its_name() {
         for name in ODD_NAMES {
             let tmp = make_tmp();
@@ -3289,6 +3298,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // `ODD_NAMES` cannot be file names on Windows.
     fn opening_a_row_opens_the_real_file_and_its_lines_are_kept() {
         for name in ODD_NAMES {
             let tmp = make_tmp();
@@ -3397,6 +3407,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // On Windows a trailing `\` is a separator, not part of a name.
     fn a_name_ending_in_a_backslash_can_be_edited_in_the_app() {
         let tmp = make_tmp();
         std::fs::write(tmp.path().join(r"ends\"), b"x").unwrap();
