@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.4
+
+- On Windows the plugin needs no Visual C++ Redistributable any more: the C runtime is built into it.
+- Dependencies updated.
+
 ## 0.3.3
 
 - The `.ff` format and its tree come from the SDK now, shared with the spreadsheet plugin. Files read and write exactly as before.
