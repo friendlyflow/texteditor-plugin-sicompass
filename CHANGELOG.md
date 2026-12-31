@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Visual mode: v puts a checkbox on every line, node, file or folder, and one action (edit, delete, cut, copy, paste) works on all checked ones, as one undo step and one write of the file. Needs an app with plugin protocol 1.9.
+- Ctrl+X and Ctrl+V work on lines, on `.ff` nodes with everything under them, and on files and folders.
+- Files are deleted, cut and pasted in the background, with their progress in the header, and Ctrl+Z stops it.
+- A rename no longer replaces another file of that name on Linux and macOS. It is refused, and says why.
+
 ## 0.3.4
 
 - On Windows the plugin needs no Visual C++ Redistributable any more: the C runtime is built into it.

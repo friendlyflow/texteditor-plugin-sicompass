@@ -25,6 +25,11 @@
 //! children and its content (a Merkle tree, see [`ff`]). It opens as that
 //! tree, and every Enter writes the whole file again.
 //!
+//! Visual mode is offered in folders and in files. What one action does to many lines
+//! or nodes comes between `visual_begin` and `visual_end`, and is written once. Files are
+//! deleted, cut and pasted as a file job (`sicompass_sdk::file_job`) on a thread of the
+//! runtime's own, so `delete_item` on a file is what an app before protocol 1.9 calls.
+//!
 //! `textEditorPath` defaults to `~`, which the app expands to the user's home
 //! folder before the plugin sees it.
 //!
@@ -42,8 +47,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use desktop::{Desktop, HostDesktop};
 use sicompass_sdk::ffon::FfonElement;
+use sicompass_sdk::file_job::{FileDesk, rename_new};
 use sicompass_sdk::fs_snapshot;
-use sicompass_sdk::plugin::{Descriptor, Plugin, PollResult, ProviderOp, host};
+use sicompass_sdk::plugin::{
+    Descriptor, Plugin, PollResult, ProviderOp, desktop as app_desktop, host,
+};
 use sicompass_sdk::tags;
 use sicompass_sdk::timeline::FsSideEffect;
 use std::path::{Path, PathBuf};
@@ -89,6 +97,11 @@ pub struct TextEditorProvider {
     /// Where in `ff` the user is: child positions from the root, one per
     /// `ffon_sub_path` segment.
     ff_path: Vec<usize>,
+    /// The calls until `visual_end` are one action: the open file is written then,
+    /// once.
+    in_visual: bool,
+    /// The open file has changes of this action that are not on disk yet.
+    unwritten: bool,
     /// Unified-timeline emission queue, drained by the app after each action.
     /// Populated by `delete_item` (in-file line deletes and file/folder
     /// trashing) so deletions land on the undo timeline.
@@ -118,6 +131,8 @@ impl TextEditorProvider {
             trailing_newline: false,
             ff: None,
             ff_path: Vec::new(),
+            in_visual: false,
+            unwritten: false,
             pending_timeline_entries: Vec::new(),
             desktop,
             error: None,
@@ -284,16 +299,25 @@ impl TextEditorProvider {
         match self.write_source_lines() {
             Ok(()) => true,
             Err(e) => {
-                let name = self.current_fs_path.display().to_string();
-                self.error = Some(failed("texteditor-error-save", &name, &io_reason(&e)));
+                self.error = Some(self.not_saved(&e));
                 false
             }
         }
     }
 
+    /// Why the open file was not saved, for the header.
+    fn not_saved(&self, e: &std::io::Error) -> String {
+        let name = self.current_fs_path.display().to_string();
+        failed("texteditor-error-save", &name, &io_reason(e))
+    }
+
     /// [`Self::flush_source_lines`], with the system's error when the file
     /// cannot be written (a file that needs sudo).
     fn write_source_lines(&mut self) -> std::io::Result<()> {
+        if self.in_visual {
+            self.unwritten = true;
+            return Ok(());
+        }
         let mut content = self.source_lines.join("\n");
         if self.trailing_newline {
             content.push('\n');
@@ -315,7 +339,8 @@ impl TextEditorProvider {
         let dir = self.real(&self.current_fs_path);
         let old_name = trim_separators(&old_name);
         let new_name = trim_separators(new_name);
-        match std::fs::rename(dir.join(old_name), dir.join(new_name)) {
+        // Never over another entry: the system would replace a file without a word.
+        match rename_new(&dir.join(old_name), &dir.join(new_name)) {
             Ok(()) => true,
             Err(e) => {
                 let mut args = localize::Args::new();
@@ -742,6 +767,72 @@ impl Plugin for TextEditorProvider {
         Some(localize::t_args(key, &args))
     }
 
+    // ---- Many rows at once -------------------------------------------------
+
+    /// Folders, lines and nodes. Not the hash in a `header`, nor the row that says
+    /// why a file did not open.
+    fn visual_here(&self) -> bool {
+        if self.text_editor_path.trim().is_empty() || self.ff_path.contains(&FF_HEADER) {
+            return false;
+        }
+        let loaded = self.loaded_path.as_deref() == Some(self.current_fs_path.as_path());
+        !(loaded && self.ff.is_none() && self.is_ff_file())
+    }
+
+    fn file_desk(&self) -> Option<Box<dyn FileDesk>> {
+        Some(Box::new(app_desktop::Trash))
+    }
+
+    fn visual_begin(&mut self) -> Result<(), String> {
+        self.in_visual = true;
+        self.unwritten = false;
+        Ok(())
+    }
+
+    fn visual_end(&mut self) -> Result<(), String> {
+        self.in_visual = false;
+        if !std::mem::take(&mut self.unwritten) {
+            return Ok(());
+        }
+        let written = if self.ff.is_some() {
+            self.try_write_ff()
+        } else {
+            self.write_source_lines()
+        };
+        written.map_err(|e| {
+            // None of it happened: back to what is on disk.
+            self.pending_timeline_entries.clear();
+            self.loaded_path = None;
+            self.not_saved(&e)
+        })
+    }
+
+    fn paste_rows(&mut self, after: &str, rows: &[FfonElement]) -> Result<(), String> {
+        if !self.is_in_file_view() {
+            return Err(String::new());
+        }
+        if !self.ensure_file_loaded() {
+            let name = self.current_fs_path.display().to_string();
+            let why = localize::t("texteditor-error-reason-unreadable");
+            return Err(failed("texteditor-error-save", &name, &why));
+        }
+        let after = tags::extract_input(after).unwrap_or_else(|| after.to_owned());
+        let after = tags::extract_src(&after).map(|(n, _)| n);
+        if self.is_ff_file() {
+            return self.ff_paste(after, rows);
+        }
+        let mut lines = Vec::new();
+        push_lines(rows, 0, &mut lines);
+        let at = after.map_or(0, |n| n + 1).min(self.source_lines.len());
+        self.source_lines.splice(at..at, lines.iter().cloned());
+        if let Err(e) = self.write_source_lines() {
+            self.loaded_path = None;
+            return Err(self.not_saved(&e));
+        }
+        self.push_insert_lines_entry(at, &lines);
+        Ok(())
+    }
+
     fn take_timeline_entries(&mut self) -> Vec<ProviderOp> {
         std::mem::take(&mut self.pending_timeline_entries)
     }
@@ -1050,6 +1141,40 @@ impl TextEditorProvider {
         true
     }
 
+    /// `paste_rows` in a `.ff` file: `rows` become nodes behind node `after`, with
+    /// everything under them. Behind the `header` row is before all others.
+    fn ff_paste(&mut self, after: Option<usize>, rows: &[FfonElement]) -> Result<(), String> {
+        let refused = || ff_reason(ff::FfError::NoSuchNode);
+        let doc = self.ff.as_mut().ok_or_else(refused)?;
+        let (parent, at) = match after {
+            None => (self.ff_path.clone(), 0),
+            Some(n) => {
+                let mut path = doc.path_of(n).ok_or_else(refused)?;
+                let pos = path.pop().ok_or_else(refused)?;
+                (path, pos + 1)
+            }
+        };
+        let nodes: Vec<ff::Node> = rows.iter().map(node_of).collect();
+        let mut result = Ok(());
+        for (i, node) in nodes.iter().enumerate() {
+            result = doc.insert(&parent, at + i, node.clone()).map_err(ff_reason);
+            if result.is_err() {
+                break;
+            }
+        }
+        if result.is_ok() {
+            result = self.try_write_ff().map_err(|e| self.not_saved(&e));
+        }
+        if result.is_err() {
+            self.loaded_path = None;
+            return result;
+        }
+        for (i, node) in nodes.iter().enumerate() {
+            self.record_ff(OP_FF_INSERT, &parent, at + i, node, "insert node");
+        }
+        Ok(())
+    }
+
     /// `delete_item` in a `.ff` file: node N with its subtree.
     fn ff_delete(&mut self, inner: &str) -> bool {
         self.ensure_file_loaded();
@@ -1124,8 +1249,7 @@ impl TextEditorProvider {
         match self.try_write_ff() {
             Ok(()) => true,
             Err(e) => {
-                let name = self.current_fs_path.display().to_string();
-                self.error = Some(failed("texteditor-error-save", &name, &io_reason(&e)));
+                self.error = Some(self.not_saved(&e));
                 false
             }
         }
@@ -1134,7 +1258,11 @@ impl TextEditorProvider {
     /// The bytes go to a file beside it first, which then replaces it, so a
     /// crash mid-write never leaves half a tree. Where no file can be made
     /// beside it (a folder the user may not write to), they go in place.
-    fn try_write_ff(&self) -> std::io::Result<()> {
+    fn try_write_ff(&mut self) -> std::io::Result<()> {
+        if self.in_visual {
+            self.unwritten = true;
+            return Ok(());
+        }
         let Some(doc) = &self.ff else {
             return Err(std::io::Error::other("no .ff file is open"));
         };
@@ -1153,6 +1281,59 @@ impl TextEditorProvider {
         std::fs::rename(&tmp, &path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+    }
+}
+
+/// The real text of a row, of this program or of another.
+fn row_text(row: &str) -> String {
+    let inner = tags::extract_input(row).unwrap_or_else(|| row.to_owned());
+    match tags::extract_src(&inner) {
+        Some((_, text)) => tags::unescape(text),
+        None => tags::strip_display(&inner),
+    }
+}
+
+/// `rows` as lines of a text file. What is under a row follows it, indented.
+fn push_lines(rows: &[FfonElement], depth: usize, lines: &mut Vec<String>) {
+    let indent = "    ".repeat(depth);
+    for row in rows {
+        let (text, children) = match row {
+            FfonElement::Str(s) => (row_text(s), &[][..]),
+            FfonElement::Obj(o) => (row_text(&o.key), &o.children[..]),
+        };
+        for line in text.split('\n') {
+            lines.push(if line.is_empty() {
+                String::new()
+            } else {
+                format!("{indent}{line}")
+            });
+        }
+        push_lines(content_rows(children), depth + 1, lines);
+    }
+}
+
+/// A row with everything under it as a node.
+fn node_of(row: &FfonElement) -> ff::Node {
+    match row {
+        FfonElement::Str(s) => ff::Node::new(row_text(s)),
+        FfonElement::Obj(o) => ff::Node::branch(
+            row_text(&o.key),
+            content_rows(&o.children).iter().map(node_of).collect(),
+        ),
+    }
+}
+
+/// The rows of a level without the `header` a `.ff` level opens with, which has no
+/// `<input>`, or the placeholder of an empty one.
+fn content_rows(rows: &[FfonElement]) -> &[FfonElement] {
+    match rows {
+        [FfonElement::Obj(first), rest @ ..]
+            if first.children.is_empty() && first.key == localize::t("texteditor-ff-header") =>
+        {
+            rest
+        }
+        [FfonElement::Str(only)] if only == sicompass_sdk::placeholders::I_PLACEHOLDER => &[],
+        _ => rows,
     }
 }
 
@@ -1195,11 +1376,14 @@ fn failed(key: &str, name: &str, why: &str) -> String {
 }
 
 /// Why the system refused, short enough to read out: the user's language for
-/// a missing right (a file or folder that needs sudo), else the system's own
-/// words without their `(os error N)`.
+/// a missing right (a file or folder that needs sudo) and a name that is taken, else
+/// the system's own words without their `(os error N)`.
 fn io_reason(e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
         return localize::t("texteditor-error-reason-permission-denied");
+    }
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        return localize::t("texteditor-error-reason-exists");
     }
     let text = e.to_string();
     match text.rfind(" (os error ") {
@@ -1462,6 +1646,8 @@ mod tests {
             trailing_newline: false,
             ff: None,
             ff_path: vec![],
+            in_visual: false,
+            unwritten: false,
             pending_timeline_entries: vec![],
             desktop: Box::new(FakeDesktop::default()),
             error: None,
@@ -3053,6 +3239,182 @@ mod tests {
             .to_owned()
     }
 
+    // ---- Many rows at once -------------------------------------------------
+
+    fn rows_of(p: &mut TextEditorProvider) -> Vec<String> {
+        p.fetch().iter().map(|e| key(e).to_owned()).collect()
+    }
+
+    #[test]
+    fn many_deleted_lines_are_written_once_and_come_back_as_they_were() {
+        let tmp = make_tmp();
+        let text = "a\n  b\n\nd\ne\n";
+        let (mut p, file) = open_lines(&tmp, text);
+        let rows = rows_of(&mut p);
+        p.visual_begin().unwrap();
+        // Bottom up, as the app sends them.
+        for n in [3, 2, 1] {
+            assert!(p.delete_item(&rows[n]));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "not yet");
+        }
+        p.visual_end().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\ne\n");
+        assert_eq!(rows_of(&mut p).len(), 2);
+
+        let entries = p.take_timeline_entries();
+        assert_eq!(entries.len(), 3);
+        // The cache can be gone by the time of the undo.
+        p.set_current_path(file.to_str().unwrap());
+        p.visual_begin().unwrap();
+        for e in entries.iter().rev() {
+            p.undo(e).unwrap();
+        }
+        p.visual_end().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        p.visual_begin().unwrap();
+        for e in &entries {
+            p.redo(e).unwrap();
+        }
+        p.visual_end().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\ne\n");
+    }
+
+    #[test]
+    fn an_action_without_a_change_writes_nothing() {
+        let tmp = make_tmp();
+        let (mut p, file) = open_lines(&tmp, "a\nb");
+        std::fs::write(&file, "changed elsewhere").unwrap();
+        p.visual_begin().unwrap();
+        p.visual_end().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed elsewhere");
+    }
+
+    #[test]
+    fn an_action_that_cannot_be_written_did_nothing() {
+        let tmp = make_tmp();
+        let (mut p, file) = open_lines(&tmp, "a\nb\n");
+        let rows = rows_of(&mut p);
+        p.visual_begin().unwrap();
+        assert!(p.commit_edit(&old_of(&rows[0]), "x"));
+        assert!(p.delete_item(&rows[1]));
+        // A folder in its place refuses the write, for root too.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let why = p.visual_end().unwrap_err();
+        assert!(why.starts_with("could not save "), "{why}");
+        assert!(p.take_timeline_entries().is_empty());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "a\nb\n").unwrap();
+        assert_eq!(rows_of(&mut p), rows, "as it is on disk");
+        assert!(p.delete_item(&rows[0]), "and writes at once again");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n");
+    }
+
+    #[test]
+    fn pasted_lines_go_after_the_row_byte_for_byte() {
+        let tmp = make_tmp();
+        let (mut p, file) = open_lines(&tmp, "\tif a <b> {\n\n}\n");
+        let rows = p.fetch();
+        p.paste_rows(key(&rows[2]), &rows[..2]).unwrap();
+        let want = "\tif a <b> {\n\n}\n\tif a <b> {\n\n";
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+        let entries = p.take_timeline_entries();
+        assert_eq!(entries.len(), 1);
+        p.undo(&entries[0]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "\tif a <b> {\n\n}\n"
+        );
+        p.redo(&entries[0]).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+    }
+
+    #[test]
+    fn rows_of_another_program_paste_as_text() {
+        let tmp = make_tmp();
+        let (mut p, file) = open_lines(&tmp, "");
+        let mut list = FfonElement::new_obj("groceries \\<today\\>");
+        list.as_obj_mut()
+            .unwrap()
+            .push(FfonElement::new_str("<input>milk</input>"));
+        p.paste_rows("", &[list, FfonElement::new_str("two\nlines")])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim_end(),
+            "groceries <today>\n    milk\ntwo\nlines"
+        );
+    }
+
+    #[test]
+    fn ff_pasted_nodes_bring_what_is_under_them() {
+        let tmp = make_tmp();
+        let (mut p, file) = open_ff(&tmp, &ff_sample());
+        let rows = p.fetch();
+        // Row 0 is the header. `b:` and `e`, behind `a`.
+        p.paste_rows(key(&rows[1]), &rows[2..]).unwrap();
+        let root = read_ff(&file);
+        assert_eq!(top_contents(&root), ["a", "b:", "e", "b:", "e"]);
+        assert_eq!(root.children[1], root.children[3], "without a header node");
+        let entries = p.take_timeline_entries();
+        assert_eq!(entries.len(), 2);
+        p.visual_begin().unwrap();
+        for e in entries.iter().rev() {
+            p.undo(e).unwrap();
+        }
+        assert_eq!(top_contents(&read_ff(&file)).len(), 5, "not yet");
+        p.visual_end().unwrap();
+        assert_eq!(read_ff(&file), ff_sample());
+        // Behind the header is in front.
+        p.paste_rows("header", &rows[3..]).unwrap();
+        assert_eq!(top_contents(&read_ff(&file)), ["e", "a", "b:", "e"]);
+        // Into a level, and into a text file as an indented list.
+        p.push_path("b:");
+        let inside = p.fetch();
+        p.paste_rows(key(&inside[2]), &rows[1..2]).unwrap();
+        assert_eq!(top_contents(&read_ff(&file).children[2]), ["c", "d", "a"]);
+        let (mut text, lines) = open_lines(&tmp, "x\n");
+        let x = rows_of(&mut text);
+        text.paste_rows(&x[0], &rows[2..3]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(lines).unwrap(),
+            "x\nb:\n    c\n    d\n"
+        );
+    }
+
+    #[test]
+    fn visual_mode_is_offered_where_rows_can_be_edited() {
+        let tmp = make_tmp();
+        assert!(!editor().visual_here(), "no path set");
+        let (mut p, file) = open_ff(&tmp, &ff_sample());
+        assert!(p.visual_here());
+        p.push_path("header");
+        assert!(!p.visual_here(), "the hash");
+        std::fs::write(&file, b"FF\0\x02nonsense").unwrap();
+        p.set_current_path(file.to_str().unwrap());
+        p.fetch();
+        assert!(!p.visual_here(), "a file that does not open");
+        p.set_current_path(tmp.path().to_str().unwrap());
+        assert!(p.visual_here(), "a folder");
+        let (p, _) = open_lines(&tmp, "a");
+        assert!(p.visual_here());
+        assert!(p.file_desk().is_some());
+    }
+
+    #[test]
+    fn a_rename_onto_another_name_leaves_both_files_alone() {
+        let tmp = make_tmp();
+        std::fs::write(tmp.path().join("a.txt"), "a").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "b").unwrap();
+        let mut p = make_text_editor(&tmp);
+        assert!(!p.commit_edit("a.txt", "b.txt"));
+        assert_eq!(
+            p.take_error().unwrap(),
+            "could not rename a.txt to b.txt: there is one with that name already"
+        );
+        assert_eq!(std::fs::read(tmp.path().join("b.txt")).unwrap(), b"b");
+        assert!(tmp.path().join("a.txt").exists());
+    }
+
     fn open_lines(tmp: &TempDir, contents: &str) -> (TextEditorProvider, PathBuf) {
         let file = tmp.path().join("sample.txt");
         std::fs::write(&file, contents).unwrap();
@@ -3445,7 +3807,11 @@ mod tutorial_text_tests {
     #[test]
     fn every_language_has_the_same_tutorial_leaves() {
         let en = tutorial_ids(LOCALES[0].1);
-        assert_eq!(en, ["texteditor-tutorial"], "en-US's tutorial leaves");
+        assert_eq!(
+            en,
+            ["texteditor-tutorial", "texteditor-tutorial-2"],
+            "en-US's tutorial leaves"
+        );
         for (locale, ftl) in &LOCALES[1..] {
             assert_eq!(tutorial_ids(ftl), en, "{locale} has drifted from en-US");
         }

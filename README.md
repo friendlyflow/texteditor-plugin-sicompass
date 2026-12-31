@@ -10,6 +10,12 @@ in the file, indentation included. i edits a line, ctrl+a
 and ctrl+i insert one, ctrl+d deletes one, and every change is written to disk
 and can be undone with ctrl+z.
 
+Press v for visual mode, in a folder and in a file: every row gets a checkbox. Enter
+checks a row, shift+up and shift+down check as you move, ctrl+a checks them all, and
+f searches. Then i or a edits all checked rows at once, from their start or their
+end, and delete, ctrl+x and ctrl+c work on all of them, as one step for ctrl+z.
+Ctrl+v pastes lines after the one you are on. A rename never replaces another file.
+
 It starts in the folder set in Settings, under text editor, which is your home
 folder until you change it.
 

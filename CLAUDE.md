@@ -40,6 +40,11 @@ GitHub releases, one build per platform. The plugin platform is described in
   trash through the app (`sicompass_sdk::plugin::desktop::trash`), after a
   `fs_snapshot` that rides in its payload, and an undo too large to snapshot
   asks the app's `desktop::restore`.
+- **Visual mode and file jobs** (protocol 1.9): between `visual_begin` and
+  `visual_end` nothing is written, and `visual_end` writes the open file once. Lines
+  and nodes are pasted by `paste_rows`. In a folder `file_desk` hands the runtime the
+  app's trash, which then deletes, cuts and pastes files on a thread of its own.
+  Renames go through `rename_new`, never over another entry.
 - `Desktop` is a trait so the tests run on a fake trash. Outside sicompass,
   `HostDesktop` has no app to ask and refuses.
 - Strings come from the app (`host::translate`), which holds this plugin's
