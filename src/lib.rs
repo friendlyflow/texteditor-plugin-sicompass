@@ -64,9 +64,9 @@ const OP_DELETE: &str = "texteditor.delete";
 const OP_FF_INSERT: &str = "texteditor.ff_insert";
 const OP_FF_DELETE: &str = "texteditor.ff_delete";
 
-/// The `ff_path` step into a level's `header` row, which is rendered, not a
+/// The `ff_path` step into a level's `meta` row, which is rendered, not a
 /// node. Like any position no node has, the tree finds nothing there.
-const FF_HEADER: usize = usize::MAX - 1;
+const FF_META: usize = usize::MAX - 1;
 
 // ---------------------------------------------------------------------------
 // TextEditorProvider
@@ -769,10 +769,10 @@ impl Plugin for TextEditorProvider {
 
     // ---- Many rows at once -------------------------------------------------
 
-    /// Folders, lines and nodes. Not the hash in a `header`, nor the row that says
+    /// Folders, lines and nodes. Not the hash in a `meta`, nor the row that says
     /// why a file did not open.
     fn visual_here(&self) -> bool {
-        if self.text_editor_path.trim().is_empty() || self.ff_path.contains(&FF_HEADER) {
+        if self.text_editor_path.trim().is_empty() || self.ff_path.contains(&FF_META) {
             return false;
         }
         let loaded = self.loaded_path.as_deref() == Some(self.current_fs_path.as_path());
@@ -1044,9 +1044,9 @@ impl TextEditorProvider {
             return path;
         };
         let inner = tags::extract_input(segment).unwrap_or_else(|| segment.to_owned());
-        // The header row has no `<src=N>`: every node does.
-        if tags::extract_src(&inner).is_none() && clean == localize::t("texteditor-ff-header") {
-            path.push(FF_HEADER);
+        // The meta row has no `<src=N>`: every node does.
+        if tags::extract_src(&inner).is_none() && clean == localize::t("texteditor-ff-meta") {
+            path.push(FF_META);
             return path;
         }
         // The app sends a node through `strip_display`, and `<src=5>x` still reads
@@ -1071,7 +1071,7 @@ impl TextEditorProvider {
         path
     }
 
-    /// The rows of the level at `ff_path`. Every level opens with a `header`
+    /// The rows of the level at `ff_path`. Every level opens with a `meta`
     /// row, the nested ones the app already holds included. Inside it is the
     /// hash of the node whose children the level shows: at the top, the root
     /// hash, which changes whenever anything in the file does.
@@ -1079,7 +1079,7 @@ impl TextEditorProvider {
         let Some(doc) = &self.ff else {
             return Vec::new();
         };
-        if let Some((&FF_HEADER, owner)) = self.ff_path.split_last() {
+        if let Some((&FF_META, owner)) = self.ff_path.split_last() {
             let Some(hash) = doc.hash_hex(owner) else {
                 return Vec::new();
             };
@@ -1090,9 +1090,9 @@ impl TextEditorProvider {
                 &args,
             ))];
         }
-        ff::with_headers(
+        ff::with_meta(
             doc.to_ffon(&self.ff_path),
-            &localize::t("texteditor-ff-header"),
+            &localize::t("texteditor-ff-meta"),
         )
     }
 
@@ -1142,7 +1142,7 @@ impl TextEditorProvider {
     }
 
     /// `paste_rows` in a `.ff` file: `rows` become nodes behind node `after`, with
-    /// everything under them. Behind the `header` row is before all others.
+    /// everything under them. Behind the `meta` row is before all others.
     fn ff_paste(&mut self, after: Option<usize>, rows: &[FfonElement]) -> Result<(), String> {
         let refused = || ff_reason(ff::FfError::NoSuchNode);
         let doc = self.ff.as_mut().ok_or_else(refused)?;
@@ -1323,12 +1323,12 @@ fn node_of(row: &FfonElement) -> ff::Node {
     }
 }
 
-/// The rows of a level without the `header` a `.ff` level opens with, which has no
+/// The rows of a level without the `meta` a `.ff` level opens with, which has no
 /// `<input>`, or the placeholder of an empty one.
 fn content_rows(rows: &[FfonElement]) -> &[FfonElement] {
     match rows {
         [FfonElement::Obj(first), rest @ ..]
-            if first.children.is_empty() && first.key == localize::t("texteditor-ff-header") =>
+            if first.children.is_empty() && tags::has_meta(&first.key) =>
         {
             rest
         }
@@ -2810,8 +2810,8 @@ mod tests {
     }
 
     /// The row every `.ff` level opens with.
-    fn ff_header() -> FfonElement {
-        FfonElement::new_obj("header")
+    fn ff_meta() -> FfonElement {
+        FfonElement::new_obj("<meta>meta")
     }
 
     /// An editor open on `notes.ff` holding `root`.
@@ -2884,8 +2884,8 @@ mod tests {
         p.push_path("notes.ff");
         assert_eq!(
             p.fetch(),
-            [ff_header()],
-            "an empty file is an empty root, under its header"
+            [ff_meta()],
+            "an empty file is an empty root, under its meta"
         );
 
         // The `i` placeholder of the empty level.
@@ -2896,7 +2896,7 @@ mod tests {
         assert_eq!(
             p.fetch(),
             [
-                ff_header(),
+                ff_meta(),
                 FfonElement::new_str("<input><src=0>hello</input>")
             ]
         );
@@ -2922,12 +2922,12 @@ mod tests {
 
         // Right: the app passes the element's input, `<src=N>` and all.
         p.push_path("<src=0>groceries:");
-        assert_eq!(p.fetch(), [ff_header()]);
+        assert_eq!(p.fetch(), [ff_meta()]);
         assert!(p.commit_edit("", "milk"));
         assert_eq!(
             p.fetch(),
             [
-                ff_header(),
+                ff_meta(),
                 FfonElement::new_str("<input><src=1>milk</input>")
             ]
         );
@@ -2935,7 +2935,7 @@ mod tests {
         assert_eq!(
             p.fetch(),
             [
-                ff_header(),
+                ff_meta(),
                 FfonElement::new_str("<input><src=1>milk</input>"),
                 FfonElement::new_str("<input><src=2>bread</input>"),
             ]
@@ -2949,11 +2949,11 @@ mod tests {
         assert_eq!(
             top[1].as_obj().unwrap().children,
             [
-                ff_header(),
+                ff_meta(),
                 FfonElement::new_str("<input><src=1>milk</input>"),
                 FfonElement::new_str("<input><src=2>bread</input>"),
             ],
-            "a branch the app holds opens with its header too"
+            "a branch the app holds opens with its meta too"
         );
     }
 
@@ -2980,7 +2980,7 @@ mod tests {
         assert_eq!(
             p.fetch(),
             [
-                ff_header(),
+                ff_meta(),
                 FfonElement::new_str("<input><src=2>c</input>"),
                 FfonElement::new_str("<input><src=3>d</input>"),
             ]
@@ -3079,7 +3079,7 @@ mod tests {
         std::fs::write(&file, &old).unwrap();
         let mut p = make_text_editor(&tmp);
         p.push_path("notes.ff");
-        assert_eq!(p.fetch().len(), 4, "the header and three nodes");
+        assert_eq!(p.fetch().len(), 4, "the meta and three nodes");
         assert!(p.poll().error.is_none());
 
         assert!(p.commit_edit("<input><src=0>a</input>", "A"));
@@ -3113,7 +3113,7 @@ mod tests {
         std::fs::write(&file, &bytes).unwrap();
         let mut p = make_text_editor(&tmp);
         p.push_path("notes.ff");
-        assert_eq!(p.fetch().len(), 4, "the header and three nodes");
+        assert_eq!(p.fetch().len(), 4, "the meta and three nodes");
         let error = p.poll().error.expect("a warning");
         assert!(error.contains("hashes do not match"), "{error}");
 
@@ -3127,63 +3127,59 @@ mod tests {
     }
 
     #[test]
-    fn ff_the_top_header_holds_the_root_hash_and_follows_every_edit() {
+    fn ff_the_top_meta_holds_the_root_hash_and_follows_every_edit() {
         let tmp = make_tmp();
         let (mut p, file) = open_ff(&tmp, &ff_sample());
-        p.push_path("header");
+        p.push_path("meta");
         assert_eq!(p.fetch(), [sha256_row(&ff_sample().hash)]);
         p.pop_path();
 
-        // An edit deep down changes the hash the top header shows.
+        // An edit deep down changes the hash the top meta shows.
         p.push_path("<src=1>b:");
         assert!(p.commit_edit("<input><src=3>d</input>", "D"));
         p.pop_path();
-        p.push_path("header");
+        p.push_path("meta");
         let root = read_ff(&file);
         assert_ne!(root.hash, ff_sample().hash);
         assert_eq!(p.fetch(), [sha256_row(&root.hash)]);
     }
 
     #[test]
-    fn ff_a_nested_header_holds_the_hash_of_its_node() {
+    fn ff_a_nested_meta_holds_the_hash_of_its_node() {
         let tmp = make_tmp();
         let (mut p, _file) = open_ff(&tmp, &ff_sample());
         p.push_path("<src=1>b:");
-        p.push_path("header");
+        p.push_path("meta");
         assert_eq!(p.fetch(), [sha256_row(&ff_sample().children[1].hash)]);
-        // Nothing can be added inside a header.
+        // Nothing can be added inside a meta.
         assert!(!p.commit_edit("", "x"));
         p.pop_path();
-        assert_eq!(
-            p.fetch().len(),
-            3,
-            "back in b: with its header and two nodes"
-        );
+        assert_eq!(p.fetch().len(), 3, "back in b: with its meta and two nodes");
     }
 
     #[test]
-    fn ff_a_node_called_header_is_still_a_node() {
+    fn ff_a_node_called_meta_is_still_a_node() {
         let tmp = make_tmp();
-        let root = ff_branch("", vec![ff_branch("header", vec![ff_leaf("inside")])]);
+        let root = ff_branch("", vec![ff_branch("meta", vec![ff_leaf("inside")])]);
         let (mut p, _file) = open_ff(&tmp, &root);
-        // A node's input carries its `<src=N>`. The header row's does not.
-        p.push_path("<src=0>header");
+        // A node's input carries its `<src=N>`. The meta row's does not.
+        p.push_path("<src=0>meta");
         assert_eq!(
             p.fetch(),
             [
-                ff_header(),
+                ff_meta(),
                 FfonElement::new_str("<input><src=1>inside</input>")
             ]
         );
     }
 
     #[test]
-    fn ff_the_header_row_cannot_be_edited_or_deleted() {
+    fn ff_the_meta_row_cannot_be_edited_or_deleted() {
         let tmp = make_tmp();
         let (mut p, file) = open_ff(&tmp, &ff_sample());
         let before = std::fs::read(&file).unwrap();
-        assert!(!p.commit_edit("header", "renamed"));
-        assert!(!p.delete_item("header"));
+        assert!(!p.commit_edit("<meta>meta", "renamed"));
+        assert!(!p.delete_item("<meta>meta"));
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
@@ -3350,11 +3346,11 @@ mod tests {
         let tmp = make_tmp();
         let (mut p, file) = open_ff(&tmp, &ff_sample());
         let rows = p.fetch();
-        // Row 0 is the header. `b:` and `e`, behind `a`.
+        // Row 0 is the meta. `b:` and `e`, behind `a`.
         p.paste_rows(key(&rows[1]), &rows[2..]).unwrap();
         let root = read_ff(&file);
         assert_eq!(top_contents(&root), ["a", "b:", "e", "b:", "e"]);
-        assert_eq!(root.children[1], root.children[3], "without a header node");
+        assert_eq!(root.children[1], root.children[3], "without a meta node");
         let entries = p.take_timeline_entries();
         assert_eq!(entries.len(), 2);
         p.visual_begin().unwrap();
@@ -3364,8 +3360,8 @@ mod tests {
         assert_eq!(top_contents(&read_ff(&file)).len(), 5, "not yet");
         p.visual_end().unwrap();
         assert_eq!(read_ff(&file), ff_sample());
-        // Behind the header is in front.
-        p.paste_rows("header", &rows[3..]).unwrap();
+        // Behind the meta is in front.
+        p.paste_rows("<meta>meta", &rows[3..]).unwrap();
         assert_eq!(top_contents(&read_ff(&file)), ["e", "a", "b:", "e"]);
         // Into a level, and into a text file as an indented list.
         p.push_path("b:");
@@ -3387,7 +3383,7 @@ mod tests {
         assert!(!editor().visual_here(), "no path set");
         let (mut p, file) = open_ff(&tmp, &ff_sample());
         assert!(p.visual_here());
-        p.push_path("header");
+        p.push_path("meta");
         assert!(!p.visual_here(), "the hash");
         std::fs::write(&file, b"FF\0\x02nonsense").unwrap();
         p.set_current_path(file.to_str().unwrap());
@@ -3743,7 +3739,7 @@ mod tests {
                 .iter()
                 .map(|e| tags::strip_display(key(e)))
                 .collect();
-            assert_eq!(rows, ["header", "inside"], "{text:?}");
+            assert_eq!(rows, ["meta", "inside"], "{text:?}");
             p.pop_path();
             let items = p.fetch();
             let row = key(&items[2]);
@@ -3753,7 +3749,7 @@ mod tests {
                 .iter()
                 .map(|e| tags::strip_display(key(e)))
                 .collect();
-            assert_eq!(rows, ["header", "inside"], "{text:?}");
+            assert_eq!(rows, ["meta", "inside"], "{text:?}");
         }
     }
 

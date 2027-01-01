@@ -690,7 +690,7 @@ dependencies = [
 [[package]]
 name = "sicompass-sdk"
 version = "0.9.21"
-source = "git+https://github.com/friendlyflow/sicompass-plugin-sdk?rev=e38294f0bf70c901a356255aa5db4a7f58cedee0#e38294f0bf70c901a356255aa5db4a7f58cedee0"
+source = "git+https://github.com/friendlyflow/sicompass-plugin-sdk?rev=6c47e4a01dd6ee25121af2f8aac65f24ee203235#6c47e4a01dd6ee25121af2f8aac65f24ee203235"
 dependencies = [
  "async-trait",
  "libc",

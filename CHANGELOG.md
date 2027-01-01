@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The first row of every level of a `.ff` file is its meta now (it was called header). It is hidden until you press `m`, and `m` hides it again, also from inside it. An empty level shows `i`, where you type the first row.
 - Visual mode: v puts a checkbox on every line, node, file or folder, and one action (edit, delete, cut, copy, paste) works on all checked ones, as one undo step and one write of the file. Needs an app with plugin protocol 1.9.
 - Ctrl+X and Ctrl+V work on lines, on `.ff` nodes with everything under them, and on files and folders.
 - Files are deleted, cut and pasted in the background, with their progress in the header, and Ctrl+Z stops it.
